@@ -44,6 +44,13 @@ esac
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/omaimporter"
 mkdir -p "$cache_root"
 
+# When an image's pixel cache outgrows -limit memory, ImageMagick spills it to
+# a memory-mapped file in $MAGICK_TMPDIR (default /tmp). /tmp is usually tmpfs,
+# and a write to an mmap on a full tmpfs kills the process with SIGBUS, so keep
+# the spill on disk next to the cache instead. Respect an explicit setting.
+export MAGICK_TMPDIR="${MAGICK_TMPDIR:-$cache_root/.magick-tmp}"
+mkdir -p "$MAGICK_TMPDIR"
+
 # ImageMagick 7 ships `magick`; `convert` is the deprecated 6.x name.
 if command -v magick >/dev/null 2>&1; then
   im_bin=magick
@@ -100,7 +107,11 @@ make_thumb() {
   [ -f "$thumb" ] && { printf '%s\n' "$thumb"; return 0; }
 
   if [ -n "$im_bin" ]; then
+    # jpeg:size lets libjpeg downscale while decoding (DCT scaling), so an
+    # 18 MP photo decodes to a ~13 MB pixel cache instead of 200-300+ MB.
+    # It only affects the jpeg coder; RAW decodes are unchanged.
     timeout 60 "$im_bin" -limit memory 256MiB -limit map 512MiB -limit disk 1GiB \
+      -define jpeg:size=512x512 \
       "$(coder_for "$src"):$src[0]" -auto-orient -thumbnail '256x256>' -quality 82 \
       "jpeg:$thumb" 2>/dev/null && { printf '%s\n' "$thumb"; return 0; }
   fi
@@ -178,7 +189,10 @@ if [ "${#hits[@]}" -gt 0 ]; then
 fi
 
 if [ "${#uncached[@]}" -gt 0 ]; then
+  # Card reads are the bottleneck, and each decoder can hold hundreds of MB
+  # (a full-size RAW decode especially), so cap the worker count.
   ncpu=$(nproc 2>/dev/null || printf '4')
+  [ "$ncpu" -gt 4 ] && ncpu=4
   # Remove this run's worker-index even if the script is killed, so aborted
   # scans never leave stale temp files behind.
   idx_file="$cache_root/.idx.$$"
