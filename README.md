@@ -2,7 +2,7 @@
 
 An [Omarchy](https://omarchy.org/) bar widget for importing photos from an SD card. It shows the photos on the card as thumbnails, and copies the ones you pick into a folder, optionally renaming them as they go.
 
-![Omaimporter showing thumbnails from a card](screenshots/browse.png)
+![Omaimporter showing thumbnails from a card](preview.png)
 
 | Importing | Done |
 |---|---|
