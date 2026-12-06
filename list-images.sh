@@ -110,7 +110,9 @@ make_thumb() {
     # jpeg:size lets libjpeg downscale while decoding (DCT scaling), so an
     # 18 MP photo decodes to a ~13 MB pixel cache instead of 200-300+ MB.
     # It only affects the jpeg coder; RAW decodes are unchanged.
-    timeout 60 "$im_bin" -limit memory 256MiB -limit map 512MiB -limit disk 1GiB \
+    # --foreground keeps magick in our process group, so a cancelled scan's
+    # group kill reaches it (plain timeout moves itself to a new group).
+    timeout --foreground 60 "$im_bin" -limit memory 256MiB -limit map 512MiB -limit disk 1GiB \
       -define jpeg:size=512x512 \
       "$(coder_for "$src"):$src[0]" -auto-orient -thumbnail '256x256>' -quality 82 \
       "jpeg:$thumb" 2>/dev/null && { printf '%s\n' "$thumb"; return 0; }
@@ -217,8 +219,19 @@ if [ "${#uncached[@]}" -gt 0 ]; then
   export cache_root im_bin
 
   : > "$idx_file"
-  printf '%s\0' "${uncached[@]}" \
-    | xargs -0 -n1 -P"$ncpu" bash -c 'worker "$1"' _
+  # The shell stops a scan (a rescan, a card swap) with SIGTERM to this
+  # script only; xargs and its workers would otherwise be orphaned and keep
+  # thumbnailing behind the next scan. So run them as a background job in
+  # their own process group (set -m) and kill that group on TERM. `wait` is
+  # used because bash defers traps during a foreground pipeline.
+  set -m
+  xargs -0 -n1 -P"$ncpu" bash -c 'worker "$1"' _ \
+    < <(printf '%s\0' "${uncached[@]}") &
+  workers=$!
+  set +m
+  trap 'kill -TERM -- "-$workers" 2>/dev/null; rm -f "$idx_file"; exit 143' TERM INT HUP
+  wait "$workers"
+  trap - TERM INT HUP
 
   # Workers appended to a per-run index file; merge it in. Concurrent scans
   # each have their own index file, so the merge is serialized with flock to
