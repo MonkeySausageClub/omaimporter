@@ -3,7 +3,8 @@
 #
 # Scan <dir> recursively (bounded depth) for common photo files — JPEG plus
 # the camera RAW formats the tools on this system can decode — and emit one
-# TSV line per file: "source_path<TAB>thumbnail_path".
+# TSV line per file: "source_path<TAB>thumbnail_path". The first line is
+# "#total<TAB><count>", so the caller can show progress.
 #
 # Rows whose thumbnail is already cached are printed first (so a second visit
 # to the same card is effectively instant), then uncached thumbnails are built
@@ -23,15 +24,34 @@
 # If a thumbnail cannot be built (no ImageMagick, undecodable RAW), the row is
 # still emitted with the source path in place of the thumbnail so the file can
 # at least be selected and imported.
+#
+# Files on a card are untrusted. ImageMagick is told the format up front
+# (jpeg:, cr2:, ...) so it never sniffs a file into some other decoder, runs
+# with memory and time limits, and only ever sees absolute paths.
+#
+# Thumbnails not used for 90 days are pruned at the end of each scan.
 
 set -o pipefail
 set -u
 
 dir=${1:-}
-[ -n "$dir" ] && [ -d "$dir" ] || { echo "no such directory: $dir" >&2; exit 1; }
+case "$dir" in
+  /*) ;;
+  *) echo "path must be absolute: $dir" >&2; exit 1 ;;
+esac
+[ -d "$dir" ] || { echo "no such folder: $dir" >&2; exit 1; }
 
-cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/sd-importer"
+cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/omaimporter"
 mkdir -p "$cache_root"
+
+# ImageMagick 7 ships `magick`; `convert` is the deprecated 6.x name.
+if command -v magick >/dev/null 2>&1; then
+  im_bin=magick
+elif command -v convert >/dev/null 2>&1; then
+  im_bin=convert
+else
+  im_bin=
+fi
 
 # Load the index once into an associative array: lookup key is
 # "path<TAB>sig", value is "<hash>". Under bash this is a pico-second
@@ -44,6 +64,16 @@ done < <([ -f "$cache_root/index.tsv" ] && cat "$cache_root/index.tsv")
 # stat signature of the thumbnail source (the sibling JPG for RAW files,
 # otherwise the file itself) — used to invalidate stale thumbnails.
 src_sig() { stat -c '%s:%Y' "$1" 2>/dev/null; }
+
+# The ImageMagick coder for a file, from its extension (jpeg, cr2, nef, ...).
+coder_for() {
+  local ext="${1##*.}"
+  ext="${ext,,}"
+  case "$ext" in
+    jpg|jpeg) printf 'jpeg\n' ;;
+    *) printf '%s\n' "$ext" ;;
+  esac
+}
 
 # signature -> existing cached thumbnail path, else empty.
 cached_thumb() {
@@ -69,9 +99,10 @@ make_thumb() {
   thumb="$cache_root/$key.$sig.jpg"
   [ -f "$thumb" ] && { printf '%s\n' "$thumb"; return 0; }
 
-  if command -v convert >/dev/null 2>&1; then
-    convert "$src[0]" -auto-orient -thumbnail '256x256>' -quality 82 \
-      "$thumb" 2>/dev/null && { printf '%s\n' "$thumb"; return 0; }
+  if [ -n "$im_bin" ]; then
+    timeout 60 "$im_bin" -limit memory 256MiB -limit map 512MiB -limit disk 1GiB \
+      "$(coder_for "$src"):$src[0]" -auto-orient -thumbnail '256x256>' -quality 82 \
+      "jpeg:$thumb" 2>/dev/null && { printf '%s\n' "$thumb"; return 0; }
   fi
 
   rm -f "$thumb"
@@ -125,17 +156,26 @@ done
 files=("${clean[@]}")
 unset clean
 
+printf '#total\t%s\n' "${#files[@]}"
+
 # Stream already-cached rows immediately so the UI fills before any heavy
 # thumbnailing happens.
 uncached=()
+hits=()
 for img in "${files[@]}"; do
   thumb=$(cached_thumb "$img" "$(raw_thumb_src "$img")")
   if [ -n "$thumb" ]; then
     printf '%s\t%s\n' "$img" "$thumb"
+    hits+=("$thumb")
   else
     uncached+=("$img")
   fi
 done
+
+# Mark cached thumbnails as used so pruning keeps them.
+if [ "${#hits[@]}" -gt 0 ]; then
+  printf '%s\0' "${hits[@]}" | xargs -0 touch -c -- 2>/dev/null
+fi
 
 if [ "${#uncached[@]}" -gt 0 ]; then
   ncpu=$(nproc 2>/dev/null || printf '4')
@@ -159,8 +199,8 @@ if [ "${#uncached[@]}" -gt 0 ]; then
       printf '%s\t%s\n' "$file" "$file"
     fi
   }
-  export -f worker make_thumb thumb_key src_sig cached_thumb raw_thumb_src
-  export cache_root
+  export -f worker make_thumb thumb_key src_sig cached_thumb raw_thumb_src coder_for
+  export cache_root im_bin
 
   : > "$idx_file"
   printf '%s\0' "${uncached[@]}" \
@@ -184,6 +224,18 @@ if [ "${#uncached[@]}" -gt 0 ]; then
   fi
   rm -f "$idx_file"
   trap - EXIT
+fi
+
+# Prune thumbnails unused for 90 days, and index rows whose thumbnail is gone.
+find "$cache_root" -maxdepth 1 -type f -name '*.jpg' -mtime +90 -delete 2>/dev/null
+if [ -f "$cache_root/index.tsv" ]; then
+  (
+    flock 9
+    while IFS=$'\t' read -r _fp _sig _hash; do
+      [ -n "$_hash" ] && [ -f "$cache_root/$_hash" ] && printf '%s\t%s\t%s\n' "$_fp" "$_sig" "$_hash"
+    done < "$cache_root/index.tsv" > "$cache_root/index.tsv.pruned.$$"
+    mv -f "$cache_root/index.tsv.pruned.$$" "$cache_root/index.tsv"
+  ) 9>"$cache_root/.index.lock"
 fi
 
 exit 0

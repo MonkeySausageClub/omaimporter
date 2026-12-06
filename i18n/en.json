@@ -1,0 +1,46 @@
+{
+  "tooltip": "Omaimporter",
+  "title": "Omaimporter",
+  "intro": "Preview the photos on a card, then copy the ones you pick. Files on the card are never changed. Set a name to rename copies as they go (Name_001, Name_002, …).",
+  "drive": "Drive:",
+  "refresh": "Refresh",
+  "up": "Up",
+  "go": "Go",
+  "copyTo": "Copy to:",
+  "destPlaceholder": "Choose a folder to copy into",
+  "pick": "Pick…",
+  "pickTitle": "Choose destination folder",
+  "import": "Import",
+  "rename": "Rename:",
+  "renamePlaceholder": "e.g. Danny Birthday Party",
+  "renameExample": "%1_001.jpg …",
+  "keepNames": "Leave blank to keep original names",
+  "selected": {
+    "one": "%1 selected",
+    "other": "%1 selected"
+  },
+  "selectAll": "Select all",
+  "clear": "Clear",
+  "hints": "Arrows move · Space selects · A selects all · Backspace goes up · / edits the path · Ctrl+Enter imports · Esc closes",
+  "status.scanning": "Scanning…",
+  "status.noDrives": "No removable drives found under %1. Insert an SD card and try again.",
+  "status.noImages": "No supported photos here",
+  "status.notAbsolute": "Enter a full path starting with /",
+  "importing": "Importing…",
+  "imported": "Imported",
+  "openFolder": "Open folder",
+  "dismiss": "Dismiss",
+  "scan.progress": "Loading thumbnails %1 of %2…",
+  "import.progress": "Importing %1 of %2…",
+  "import.done": {
+    "one": "✓ Imported %1 photo to %2",
+    "other": "✓ Imported %1 photos to %2"
+  },
+  "import.failed": {
+    "one": "%1 failed",
+    "other": "%1 failed"
+  },
+  "import.copyFailed": "Import failed",
+  "import.notifyTitle": "Import finished",
+  "import.notifyTitleProblem": "Import finished with problems"
+}
