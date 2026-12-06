@@ -3,7 +3,8 @@
 #
 # Scan <dir> recursively (bounded depth) for common photo files — JPEG plus
 # the camera RAW formats the tools on this system can decode — and emit one
-# TSV line per file: "source_path<TAB>thumbnail_path".
+# TSV line per file: "source_path<TAB>thumbnail_path". The first line is
+# "#total<TAB><count>", so the caller can show progress.
 #
 # Rows whose thumbnail is already cached are printed first (so a second visit
 # to the same card is effectively instant), then uncached thumbnails are built
@@ -154,6 +155,8 @@ for img in "${files[@]}"; do
 done
 files=("${clean[@]}")
 unset clean
+
+printf '#total\t%s\n' "${#files[@]}"
 
 # Stream already-cached rows immediately so the UI fills before any heavy
 # thumbnailing happens.

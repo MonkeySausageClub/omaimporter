@@ -14,7 +14,7 @@
 # in the prefix are stripped so it can never escape <dest-dir>, as are leading
 # dots and spaces.
 #
-# Emits one line per copied file to stdout: "copied<TAB><dest-path>".
+# Emits one line per copied file to stdout: "copied<TAB><dest-path><TAB><src>".
 # On failure, emits "error<TAB><src><TAB><message>" and exits non-zero after
 # attempting to copy the rest.
 
@@ -71,7 +71,7 @@ for src in "$@"; do
   # and the copy. Only timestamps are kept; the mode comes from the umask.
   if cp --preserve=timestamps --no-clobber -- "$src" "$target" 2>/dev/null \
      && chmod a-x,u+rw -- "$target" 2>/dev/null; then
-    printf 'copied\t%s\n' "$target"
+    printf 'copied\t%s\t%s\n' "$target" "$src"
   else
     printf 'error\t%s\t%s\n' "$src" "copy failed"
     failed=1

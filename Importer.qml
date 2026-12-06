@@ -23,6 +23,17 @@ Panel {
   property int scanToken: 0
   property int selectedTotal: 0
   property int cursorIndex: -1
+  property int scanTotal: 0
+
+  // Import progress, kept apart from browsing so you can keep looking around
+  // while files copy.
+  property bool importing: false
+  property int importTotal: 0
+  property int importDone: 0
+  property string importState: ""     // "", done, partial, error
+  property string importMessage: ""
+  property string importDest: ""
+  property var importedPaths: ({})    // source path -> true, for this session
   property var mounts: []
 
   readonly property int columns: 5
@@ -65,6 +76,17 @@ Panel {
     var out = String(p).replace(/\/+/g, "/")
     if (out.length > 1) out = out.replace(/\/$/, "")
     return out
+  }
+
+  // ~/Pictures rather than /home/you/Pictures.
+  function prettyPath(p) {
+    p = String(p || "")
+    if (homeDir && (p === homeDir || p.indexOf(homeDir + "/") === 0)) return "~" + p.substring(homeDir.length)
+    return p
+  }
+
+  function escapeMarkup(t) {
+    return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
   }
 
   function baseName(p) {
@@ -110,7 +132,7 @@ Panel {
 
   onOpenedChanged: {
     if (!opened) return
-    if (status === "done" || status === "error") { status = ""; statusMessage = "" }
+    if (status === "error") { status = ""; statusMessage = "" }
     refreshMounts()
   }
 
@@ -273,6 +295,7 @@ Panel {
     scanProc.running = false
     scanToken++
     clearEntries()
+    scanTotal = 0
     status = "scanning"
     statusMessage = ""
     scanProc.scanToken = scanToken
@@ -283,6 +306,7 @@ Panel {
   function addScanRow(line) {
     var cols = String(line || "").split("\t")
     var p = cols[0]
+    if (p === "#total") { scanTotal = parseInt(cols[1]) || 0; return }
     if (!p || !isAbsolute(p)) return
     var ext = p.toLowerCase().split(".").pop()
     // Rows arrive cached-first, then as thumbnails finish; keep them by name.
@@ -298,7 +322,8 @@ Panel {
       thumb: cols.length > 1 && cols[1] ? cols[1] : p,
       fileName: baseName(p),
       kind: rawExtensions.indexOf(ext) !== -1 ? "raw" : "jpeg",
-      selected: false
+      selected: false,
+      imported: importedPaths[p] === true
     })
   }
 
@@ -365,7 +390,7 @@ Panel {
 
   // --------------------------------------------------------------- import --
 
-  readonly property bool canImport: destDir !== "" && selectedTotal > 0 && status !== "copying"
+  readonly property bool canImport: destDir !== "" && selectedTotal > 0 && !importing
 
   function pickDestDir() {
     picking = true
@@ -383,8 +408,12 @@ Panel {
     }
     var paths = selectedPaths()
     if (paths.length === 0) return
-    status = "copying"
-    statusMessage = ""
+    importing = true
+    importTotal = paths.length
+    importDone = 0
+    importState = ""
+    importMessage = ""
+    importDest = dest
     copyProc.copiedCount = 0
     copyProc.errorCount = 0
     copyProc.dest = dest
@@ -405,6 +434,46 @@ Panel {
     onExited: if (root.picking) root.restoreOverlay()
   }
 
+  function markImported(src) {
+    importedPaths[src] = true
+    for (var i = 0; i < entriesModel.count; i++) {
+      if (entriesModel.get(i).path !== src) continue
+      entriesModel.setProperty(i, "imported", true)
+      if (entriesModel.get(i).selected) setSelected(i, false)
+      return
+    }
+  }
+
+  function dismissImport() {
+    importState = ""
+    importMessage = ""
+  }
+
+  function openDestination() {
+    if (importDest) Util.execArgv(["xdg-open", importDest])
+  }
+
+  function finishImport(copied, failed, error) {
+    importing = false
+    var where = prettyPath(importDest)
+    if (error) {
+      importState = "error"
+      importMessage = error
+    } else if (failed > 0) {
+      importState = "partial"
+      importMessage = strings.tn("import.done", copied).arg(Commons.I18n.formatNumber(copied)).arg(where)
+        + " \u00b7 " + strings.tn("import.failed", failed).arg(Commons.I18n.formatNumber(failed))
+    } else {
+      importState = "done"
+      importMessage = strings.tn("import.done", copied).arg(Commons.I18n.formatNumber(copied)).arg(where)
+    }
+    // Closed the panel while it copied? Say it is finished.
+    if (!opened)
+      Util.execArgv(["notify-send", "-a", strings.t("title"), "-i", "drive-removable-media",
+        strings.t(importState === "done" ? "import.notifyTitle" : "import.notifyTitleProblem"),
+        escapeMarkup(importMessage)])
+  }
+
   Process {
     id: copyProc
     property int copiedCount: 0
@@ -412,24 +481,26 @@ Panel {
     property string dest: ""
     stdout: SplitParser {
       onRead: function(line) {
-        var kind = String(line).split("\t")[0]
-        if (kind === "copied") copyProc.copiedCount++
-        else if (kind === "error") copyProc.errorCount++
+        var cols = String(line).split("\t")
+        if (cols[0] === "copied") {
+          copyProc.copiedCount++
+          if (cols[2]) root.markImported(cols[2])
+        } else if (cols[0] === "error") {
+          copyProc.errorCount++
+        } else {
+          return
+        }
+        root.importDone = copyProc.copiedCount + copyProc.errorCount
       }
     }
     stderr: StdioCollector { id: copyErr; waitForEnd: true }
     onExited: function(exitCode) {
       var c = copyProc.copiedCount
       var e = copyProc.errorCount
-      if (c === 0 && e === 0 && exitCode !== 0) {
-        root.status = "error"
-        root.statusMessage = String(copyErr.text || "").split("\n")[0] || strings.t("status.copyFailed")
-        return
-      }
-      root.status = e > 0 ? "error" : "done"
-      root.statusMessage = strings.tn("status.copied", c).arg(Commons.I18n.formatNumber(c)).arg(copyProc.dest)
-        + (e > 0 ? " · " + strings.tn("status.failed", e).arg(Commons.I18n.formatNumber(e)) : "")
-      if (e === 0) root.clearSelection()
+      if (c === 0 && e === 0 && exitCode !== 0)
+        root.finishImport(0, 0, String(copyErr.text || "").split("\n")[0] || strings.t("import.copyFailed"))
+      else
+        root.finishImport(c, e, "")
     }
   }
 
@@ -630,7 +701,7 @@ Panel {
             }
             Button {
               id: importButton
-              text: strings.t("import") + " →"
+              text: root.importing ? strings.t("importing") : strings.t("import") + " →"
               fontFamily: root.fontFamily
               fontSize: Style.font.body
               foreground: Commons.Color.background
@@ -699,13 +770,103 @@ Panel {
             PlainText {
               anchors.verticalCenter: parent.verticalCenter
               width: statusRow.width - countLabel.width - selectAllButton.width - clearButton.width - statusRow.spacing * 3
-              text: root.status === "scanning" ? strings.t("status.scanning")
-                  : root.status === "copying" ? strings.t("status.copying")
-                  : root.statusMessage
-              color: root.status === "error" ? Commons.Color.urgent
-                  : root.status === "done" ? Commons.Color.accent
-                  : root.dim
+              text: root.status === "scanning" ? strings.t("status.scanning") : root.statusMessage
+              color: root.status === "error" ? Commons.Color.urgent : root.dim
               elide: Text.ElideMiddle
+            }
+          }
+
+          // Import progress, then the result; or thumbnail progress while a
+          // folder loads.
+          Item {
+            id: progressStrip
+            readonly property bool showImport: root.importing
+            readonly property bool showResult: !root.importing && root.importState !== ""
+            readonly property bool showScan: !showImport && !showResult && root.status === "scanning" && root.scanTotal > 0
+            width: parent.width
+            height: Style.space(30)
+            visible: showImport || showResult || showScan
+
+            // Progress: label, then a bar filling the rest.
+            Row {
+              anchors.fill: parent
+              spacing: Style.space(10)
+              visible: progressStrip.showImport || progressStrip.showScan
+
+              PlainText {
+                id: progressLabel
+                anchors.verticalCenter: parent.verticalCenter
+                text: progressStrip.showImport
+                  ? strings.t("import.progress").arg(Commons.I18n.formatNumber(root.importDone)).arg(Commons.I18n.formatNumber(root.importTotal))
+                  : strings.t("scan.progress").arg(Commons.I18n.formatNumber(entriesModel.count)).arg(Commons.I18n.formatNumber(root.scanTotal))
+                color: progressStrip.showImport ? root.foreground : root.dim
+                font.bold: progressStrip.showImport
+              }
+
+              Rectangle {
+                id: track
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - progressLabel.width - parent.spacing
+                height: Style.space(6)
+                radius: height / 2
+                color: Util.alpha(root.foreground, 0.12)
+
+                Rectangle {
+                  readonly property real ratio: progressStrip.showImport
+                    ? (root.importTotal > 0 ? root.importDone / root.importTotal : 0)
+                    : (root.scanTotal > 0 ? entriesModel.count / root.scanTotal : 0)
+                  width: Math.max(height, track.width * Math.min(1, ratio))
+                  height: parent.height
+                  radius: parent.radius
+                  color: progressStrip.showImport ? Commons.Color.accent : Util.alpha(root.foreground, 0.45)
+                  Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                }
+              }
+            }
+
+            // Result banner.
+            Rectangle {
+              anchors.fill: parent
+              visible: progressStrip.showResult
+              radius: Style.cornerRadius > 0 ? Style.space(6) : 0
+              color: Util.alpha(root.importState === "done" ? Commons.Color.accent : Commons.Color.urgent, 0.14)
+              border.width: 1
+              border.color: Util.alpha(root.importState === "done" ? Commons.Color.accent : Commons.Color.urgent, 0.5)
+
+              PlainText {
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(10)
+                anchors.right: resultButtons.left
+                anchors.rightMargin: Style.space(10)
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.importMessage
+                color: root.importState === "done" ? Commons.Color.accent : Commons.Color.urgent
+                font.pixelSize: Style.font.body
+                font.bold: true
+                elide: Text.ElideMiddle
+              }
+
+              Row {
+                id: resultButtons
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(4)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(4)
+                Button {
+                  visible: root.importState !== "error"
+                  text: strings.t("openFolder")
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  onClicked: root.openDestination()
+                }
+                Button {
+                  text: "×"
+                  tooltipText: strings.t("dismiss")
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  onClicked: root.dismissImport()
+                }
+              }
             }
           }
         }
@@ -754,6 +915,7 @@ Panel {
                   required property string fileName
                   required property string kind
                   required property bool selected
+                  required property bool imported
                   readonly property bool isRaw: kind === "raw"
                   readonly property bool hasCursor: index === root.cursorIndex
 
@@ -821,6 +983,25 @@ Panel {
                         text: "✓"
                         visible: cell.selected
                         color: Commons.Color.background
+                      }
+                    }
+
+                    // Copied in this session.
+                    Rectangle {
+                      visible: cell.imported
+                      anchors.top: parent.top
+                      anchors.right: parent.right
+                      anchors.margins: Style.space(4)
+                      width: importedLabel.implicitWidth + Style.space(10)
+                      height: importedLabel.implicitHeight + Style.space(4)
+                      radius: height / 2
+                      color: Commons.Color.accent
+                      PlainText {
+                        id: importedLabel
+                        anchors.centerIn: parent
+                        text: "✓ " + strings.t("imported")
+                        color: Commons.Color.background
+                        font.bold: true
                       }
                     }
 
