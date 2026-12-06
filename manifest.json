@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "omaimporter",
+  "id": "monkeysausageclub.omaimporter",
   "name": "Omaimporter",
-  "version": "1.0.0",
-  "author": "mark",
+  "version": "2.0.0",
+  "author": "MonkeySausageClub",
   "license": "MIT",
-  "description": "Preview files on an SD card and copy the ones you pick to a folder you choose. JPEG and camera RAW files show as thumbnails; files can optionally be renamed sequentially as they copy. Metadata is preserved because the source files are only ever copied, never moved or modified.",
+  "description": "Preview the photos on an SD card and copy the ones you pick to a folder, optionally renaming them as they go. JPEG and camera RAW files show as thumbnails, and the card is never changed.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,9 +14,28 @@
   },
   "barWidget": {
     "displayName": "Omaimporter",
-    "description": "Preview files on an SD card as thumbnails and copy your selection to a destination folder.",
-    "category": "Utilities",
+    "description": "Preview photos on an SD card as thumbnails and copy your selection to a folder.",
+    "category": "Files",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "right",
+    "defaults": {
+      "autoOpen": true,
+      "destination": ""
+    },
+    "schema": [
+      {
+        "key": "autoOpen",
+        "type": "boolean",
+        "label": "Open when a card is inserted",
+        "defaultValue": true
+      },
+      {
+        "key": "destination",
+        "type": "path",
+        "label": "Default destination folder",
+        "defaultValue": "",
+        "description": "Where imports go unless you pick another folder. Blank uses ~/Pictures."
+      }
+    ]
   }
 }
